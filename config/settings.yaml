@@ -1,0 +1,7 @@
+symbol: "XAUUSDm" # Must match the Market Watch name exactly
+timeframes: ["D1", "H4", "H1", "M15", "M5"]
+display_timezone: "Africa/Nairobi"
+mt5:
+  terminal_path: null  # null = use the running terminal
+logging:
+  level: "INFO"

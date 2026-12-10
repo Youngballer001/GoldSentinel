@@ -1,0 +1,22 @@
+[project]
+name = "goldsentinel"
+version = "0.0.0"
+requires-python = ">=3.11"
+dependencies = [
+    "MetaTrader5",
+    "pandas",
+    "numpy",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
