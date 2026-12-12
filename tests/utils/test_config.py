@@ -1,6 +1,7 @@
 """Tests for utils/config.py. Added in Phase 0."""
 
 from pathlib import Path
+from dataclasses import FrozenInstanceError
 
 import pytest
 import yaml
@@ -25,6 +26,51 @@ def valid_settings():
             "asia": {"tz": "Asia/Tokyo", "start": "09:00", "end": "15:00"},
             "london": {"tz": "Europe/London", "start": "08:00", "end": "16:30"},
             "new_york": {"tz": "America/New_York", "start": "08:00", "end": "17:00"},
+        },
+        "strategies": {
+            "trend": {
+                "ema_fast": 20,
+                "ema_mid": 50,
+                "ema_slow": 200,
+                "adx_n": 14,
+                "adx_lo": 15.0,
+                "adx_hi": 30.0,
+            },
+            "structure": {
+                "left": 3,
+                "right": 3,
+                "atr_n": 14,
+                "bos_recent_bars": 5,
+                "min_swings": 4,
+            },
+            "levels": {
+                "atr_n": 14,
+                "proximity_atr": 0.5,
+                "wick_ratio": 0.5,
+                "sr_tol_atr": 0.5,
+                "sr_min_touches": 2,
+                "swing_lookback_bars": 500,
+            },
+            "momentum": {
+                "atr_n": 14,
+                "rsi_n": 14,
+                "macd_fast": 12,
+                "macd_slow": 26,
+                "macd_signal": 9,
+                "roc_n": 12,
+                "rsi_scale": 20.0,
+                "macd_scale": 0.15,
+                "roc_scale": 1.0,
+                "overext_hi": 70.0,
+                "overext_lo": 30.0,
+            },
+            "volatility": {
+                "atr_n": 14,
+                "lookback_bars": 500,
+                "low_pct": 10.0,
+                "high_pct": 95.0,
+            },
+            "session": {"allowed": ["london", "new_york"]},
         },
     }
 
@@ -53,7 +99,11 @@ def test_valid_configs_load(tmp_path, valid_settings, valid_risk):
     assert settings.symbol == "XAUUSD"
     assert settings.sessions["london"].tz == "Europe/London"
     assert settings.sessions["london"].start == "08:00"
+    assert settings.strategies.trend.ema_slow == 200
+    assert settings.strategies.session.allowed == ("london", "new_york")
     assert risk.total_loss_budget == 1000.0
+    with pytest.raises(FrozenInstanceError):
+        settings.strategies.trend.ema_slow = 10
 
 
 @pytest.mark.parametrize("bad_symbol", ["", "   ", None, 123])
@@ -220,4 +270,127 @@ def test_sessions_require_at_least_one_known_session_and_no_unknown_keys(
     path = tmp_path / "settings.yaml"
     write_yaml(path, valid_settings)
     with pytest.raises(ConfigError, match="sessions"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize(
+    ("section", "key"),
+    [
+        ("trend", "ema_fast"),
+        ("trend", "ema_mid"),
+        ("trend", "ema_slow"),
+        ("trend", "adx_n"),
+        ("structure", "left"),
+        ("structure", "right"),
+        ("structure", "atr_n"),
+        ("structure", "bos_recent_bars"),
+        ("structure", "min_swings"),
+        ("levels", "atr_n"),
+        ("levels", "sr_min_touches"),
+        ("levels", "swing_lookback_bars"),
+        ("momentum", "atr_n"),
+        ("momentum", "rsi_n"),
+        ("momentum", "macd_fast"),
+        ("momentum", "macd_slow"),
+        ("momentum", "macd_signal"),
+        ("momentum", "roc_n"),
+        ("volatility", "atr_n"),
+        ("volatility", "lookback_bars"),
+    ],
+)
+@pytest.mark.parametrize("bad_value", [0, True, 1.5])
+def test_strategy_integer_settings_must_be_positive_integers(
+    tmp_path, valid_settings, section, key, bad_value
+):
+    valid_settings["strategies"][section][key] = bad_value
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match=f"strategies\\.{section}\\.{key}"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize(
+    ("section", "key"),
+    [
+        ("trend", "adx_lo"),
+        ("trend", "adx_hi"),
+        ("levels", "proximity_atr"),
+        ("levels", "wick_ratio"),
+        ("levels", "sr_tol_atr"),
+        ("momentum", "rsi_scale"),
+        ("momentum", "macd_scale"),
+        ("momentum", "roc_scale"),
+        ("momentum", "overext_lo"),
+        ("momentum", "overext_hi"),
+    ],
+)
+@pytest.mark.parametrize("bad_value", [0, False, float("nan")])
+def test_strategy_positive_float_settings(
+    tmp_path, valid_settings, section, key, bad_value
+):
+    valid_settings["strategies"][section][key] = bad_value
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match=f"strategies\\.{section}\\.{key}"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value", "message"),
+    [
+        ("trend", "ema_fast", 50, "ema_fast < ema_mid < ema_slow"),
+        ("trend", "adx_hi", 15.0, "adx_lo"),
+        ("momentum", "macd_fast", 26, "macd_fast"),
+        ("momentum", "overext_lo", 70.0, "overext_lo"),
+        ("volatility", "low_pct", 95.0, "low_pct"),
+        ("volatility", "high_pct", 101.0, "high_pct"),
+        ("volatility", "low_pct", -1.0, "low_pct"),
+    ],
+)
+def test_strategy_ordering_and_percentage_validation(
+    tmp_path, valid_settings, section, key, value, message
+):
+    valid_settings["strategies"][section][key] = value
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match=message):
+        load_settings(path)
+
+
+@pytest.mark.parametrize(
+    ("section", "extra_key"),
+    [
+        ("trend", "unexpected"),
+        ("structure", "unexpected"),
+        ("levels", "unexpected"),
+        ("momentum", "unexpected"),
+        ("volatility", "unexpected"),
+        ("session", "unexpected"),
+        ("strategies", "unexpected"),
+    ],
+)
+def test_strategy_unknown_keys_are_rejected(
+    tmp_path, valid_settings, section, extra_key
+):
+    if section == "strategies":
+        valid_settings[section][extra_key] = 1
+    else:
+        valid_settings["strategies"][section][extra_key] = 1
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="unknown key"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize(
+    "allowed",
+    [["tokyo"], ["london", "london"], "london", [True]],
+)
+def test_strategy_allowed_sessions_must_name_configured_sessions(
+    tmp_path, valid_settings, allowed
+):
+    valid_settings["strategies"]["session"]["allowed"] = allowed
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="strategies.session.allowed"):
         load_settings(path)

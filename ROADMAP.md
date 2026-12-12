@@ -15,7 +15,7 @@ We build one phase at a time. A phase is finished only when its **exit gate** is
 
 ---
 
-## Phase 0 — Foundations & environment `[ ]`
+## Phase 0 — Foundations & environment `[x]`
 **Goal:** a clean, reproducible project that talks to MT5.
 - Install Python 3.11/3.12 (64-bit), create virtual environment, `pyproject.toml`, git repo
 - Install MT5 terminal, log in to an **Exness demo account** (we do not touch the live account yet)
@@ -24,7 +24,7 @@ We build one phase at a time. A phase is finished only when its **exit gate** is
 - Logging, config loader (YAML), pytest setup, folder structure from README
 **Exit gate:** `python -m goldsentinel.check` connects to MT5, prints account and symbol info, tests pass.
 
-## Phase 1 — Market data layer `[ ]`
+## Phase 1 — Market data layer `[x]`
 **Goal:** trustworthy candles for D1, H4, H1, M15, M5 (and M1 for backtests).
 - MT5 client wrapper with reconnect and error handling
 - Fetch historical bars and live ticks; store in SQLite/Parquet
@@ -33,7 +33,7 @@ We build one phase at a time. A phase is finished only when its **exit gate** is
 - Spread tracking
 **Exit gate:** as much history as the broker provides (target 5+ years on M5 and above; report actual depth per timeframe) stored with zero structural validation errors; every gap reported and classified; server-time offset verified against a live tick; tests cover every validation rule.
 
-## Phase 2 — Indicators & market structure library `[ ]`
+## Phase 2 — Indicators & market structure library `[x]`
 **Goal:** correct building blocks.
 - EMA/SMA, ATR, RSI, MACD, ADX, Bollinger, rate of change
 - Swing high/low detection (confirmed swings only, no repainting)

@@ -1,6 +1,7 @@
 """YAML config loader. Implemented in Phase 0."""
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -38,6 +39,73 @@ class SessionSettings:
 
 
 @dataclass(frozen=True)
+class TrendStrategySettings:
+    ema_fast: int
+    ema_mid: int
+    ema_slow: int
+    adx_n: int
+    adx_lo: float
+    adx_hi: float
+
+
+@dataclass(frozen=True)
+class StructureStrategySettings:
+    left: int
+    right: int
+    atr_n: int
+    bos_recent_bars: int
+    min_swings: int
+
+
+@dataclass(frozen=True)
+class LevelsStrategySettings:
+    atr_n: int
+    proximity_atr: float
+    wick_ratio: float
+    sr_tol_atr: float
+    sr_min_touches: int
+    swing_lookback_bars: int
+
+
+@dataclass(frozen=True)
+class MomentumStrategySettings:
+    atr_n: int
+    rsi_n: int
+    macd_fast: int
+    macd_slow: int
+    macd_signal: int
+    roc_n: int
+    rsi_scale: float
+    macd_scale: float
+    roc_scale: float
+    overext_hi: float
+    overext_lo: float
+
+
+@dataclass(frozen=True)
+class VolatilityStrategySettings:
+    atr_n: int
+    lookback_bars: int
+    low_pct: float
+    high_pct: float
+
+
+@dataclass(frozen=True)
+class SessionStrategySettings:
+    allowed: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class StrategiesSettings:
+    trend: TrendStrategySettings
+    structure: StructureStrategySettings
+    levels: LevelsStrategySettings
+    momentum: MomentumStrategySettings
+    volatility: VolatilityStrategySettings
+    session: SessionStrategySettings
+
+
+@dataclass(frozen=True)
 class Settings:
     symbol: str
     timeframes: list[str]
@@ -46,6 +114,7 @@ class Settings:
     data: DataSettings
     logging: LoggingSettings
     sessions: dict[str, SessionSettings]
+    strategies: StrategiesSettings
 
 
 @dataclass(frozen=True)
@@ -95,6 +164,229 @@ def _mapping(path: Path, value: Any, key: str) -> dict[str, Any]:
     return value
 
 
+def _strategy_mapping(
+    path: Path,
+    data: dict[str, Any],
+    name: str,
+    keys: set[str],
+) -> dict[str, Any]:
+    section = _mapping(path, data.get(name), f"strategies.{name}")
+    _unknown_keys(path, section, keys, f"strategies.{name}")
+    missing = keys - set(section)
+    if missing:
+        key = sorted(missing)[0]
+        raise ConfigError(f"{path}: key 'strategies.{name}.{key}' is required")
+    return section
+
+
+def _strategy_int(path: Path, section: str, key: str, value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ConfigError(
+            f"{path}: key 'strategies.{section}.{key}' must be an integer >= 1"
+        )
+    return value
+
+
+def _strategy_float(path: Path, section: str, key: str, value: Any) -> float:
+    if not _is_number(value):
+        raise ConfigError(
+            f"{path}: key 'strategies.{section}.{key}' must be a number > 0"
+        )
+    try:
+        numeric = float(value)
+    except OverflowError as exc:
+        raise ConfigError(
+            f"{path}: key 'strategies.{section}.{key}' must be a finite number > 0"
+        ) from exc
+    if not math.isfinite(numeric) or numeric <= 0:
+        raise ConfigError(
+            f"{path}: key 'strategies.{section}.{key}' must be a finite number > 0"
+        )
+    return numeric
+
+
+def _load_strategies(
+    path: Path,
+    value: Any,
+    configured_sessions: dict[str, SessionSettings],
+) -> StrategiesSettings:
+    data = _mapping(path, value, "strategies")
+    _unknown_keys(
+        path,
+        data,
+        {"trend", "structure", "levels", "momentum", "volatility", "session"},
+        "strategies",
+    )
+
+    trend_data = _strategy_mapping(
+        path,
+        data,
+        "trend",
+        {"ema_fast", "ema_mid", "ema_slow", "adx_n", "adx_lo", "adx_hi"},
+    )
+    trend = TrendStrategySettings(
+        ema_fast=_strategy_int(path, "trend", "ema_fast", trend_data["ema_fast"]),
+        ema_mid=_strategy_int(path, "trend", "ema_mid", trend_data["ema_mid"]),
+        ema_slow=_strategy_int(path, "trend", "ema_slow", trend_data["ema_slow"]),
+        adx_n=_strategy_int(path, "trend", "adx_n", trend_data["adx_n"]),
+        adx_lo=_strategy_float(path, "trend", "adx_lo", trend_data["adx_lo"]),
+        adx_hi=_strategy_float(path, "trend", "adx_hi", trend_data["adx_hi"]),
+    )
+    if not trend.ema_fast < trend.ema_mid < trend.ema_slow:
+        raise ConfigError(
+            f"{path}: strategies.trend must satisfy ema_fast < ema_mid < ema_slow"
+        )
+    if not trend.adx_lo < trend.adx_hi:
+        raise ConfigError(f"{path}: strategies.trend.adx_lo must be less than adx_hi")
+
+    structure_data = _strategy_mapping(
+        path,
+        data,
+        "structure",
+        {"left", "right", "atr_n", "bos_recent_bars", "min_swings"},
+    )
+    structure = StructureStrategySettings(
+        left=_strategy_int(path, "structure", "left", structure_data["left"]),
+        right=_strategy_int(path, "structure", "right", structure_data["right"]),
+        atr_n=_strategy_int(path, "structure", "atr_n", structure_data["atr_n"]),
+        bos_recent_bars=_strategy_int(
+            path, "structure", "bos_recent_bars", structure_data["bos_recent_bars"]
+        ),
+        min_swings=_strategy_int(
+            path, "structure", "min_swings", structure_data["min_swings"]
+        ),
+    )
+
+    levels_data = _strategy_mapping(
+        path,
+        data,
+        "levels",
+        {
+            "atr_n",
+            "proximity_atr",
+            "wick_ratio",
+            "sr_tol_atr",
+            "sr_min_touches",
+            "swing_lookback_bars",
+        },
+    )
+    levels = LevelsStrategySettings(
+        atr_n=_strategy_int(path, "levels", "atr_n", levels_data["atr_n"]),
+        proximity_atr=_strategy_float(
+            path, "levels", "proximity_atr", levels_data["proximity_atr"]
+        ),
+        wick_ratio=_strategy_float(path, "levels", "wick_ratio", levels_data["wick_ratio"]),
+        sr_tol_atr=_strategy_float(path, "levels", "sr_tol_atr", levels_data["sr_tol_atr"]),
+        sr_min_touches=_strategy_int(
+            path, "levels", "sr_min_touches", levels_data["sr_min_touches"]
+        ),
+        swing_lookback_bars=_strategy_int(
+            path, "levels", "swing_lookback_bars", levels_data["swing_lookback_bars"]
+        ),
+    )
+
+    momentum_data = _strategy_mapping(
+        path,
+        data,
+        "momentum",
+        {
+            "atr_n",
+            "rsi_n",
+            "macd_fast",
+            "macd_slow",
+            "macd_signal",
+            "roc_n",
+            "rsi_scale",
+            "macd_scale",
+            "roc_scale",
+            "overext_hi",
+            "overext_lo",
+        },
+    )
+    momentum = MomentumStrategySettings(
+        atr_n=_strategy_int(path, "momentum", "atr_n", momentum_data["atr_n"]),
+        rsi_n=_strategy_int(path, "momentum", "rsi_n", momentum_data["rsi_n"]),
+        macd_fast=_strategy_int(
+            path, "momentum", "macd_fast", momentum_data["macd_fast"]
+        ),
+        macd_slow=_strategy_int(
+            path, "momentum", "macd_slow", momentum_data["macd_slow"]
+        ),
+        macd_signal=_strategy_int(
+            path, "momentum", "macd_signal", momentum_data["macd_signal"]
+        ),
+        roc_n=_strategy_int(path, "momentum", "roc_n", momentum_data["roc_n"]),
+        rsi_scale=_strategy_float(
+            path, "momentum", "rsi_scale", momentum_data["rsi_scale"]
+        ),
+        macd_scale=_strategy_float(
+            path, "momentum", "macd_scale", momentum_data["macd_scale"]
+        ),
+        roc_scale=_strategy_float(
+            path, "momentum", "roc_scale", momentum_data["roc_scale"]
+        ),
+        overext_hi=_strategy_float(
+            path, "momentum", "overext_hi", momentum_data["overext_hi"]
+        ),
+        overext_lo=_strategy_float(
+            path, "momentum", "overext_lo", momentum_data["overext_lo"]
+        ),
+    )
+    if momentum.macd_fast >= momentum.macd_slow:
+        raise ConfigError(
+            f"{path}: strategies.momentum.macd_fast must be less than macd_slow"
+        )
+    if momentum.overext_lo >= momentum.overext_hi:
+        raise ConfigError(
+            f"{path}: strategies.momentum.overext_lo must be less than overext_hi"
+        )
+
+    volatility_data = _strategy_mapping(
+        path,
+        data,
+        "volatility",
+        {"atr_n", "lookback_bars", "low_pct", "high_pct"},
+    )
+    low_pct = volatility_data["low_pct"]
+    high_pct = volatility_data["high_pct"]
+    for key, pct in (("low_pct", low_pct), ("high_pct", high_pct)):
+        if not _is_number(pct) or not 0 <= pct <= 100:
+            raise ConfigError(
+                f"{path}: key 'strategies.volatility.{key}' must be between 0 and 100"
+            )
+    volatility = VolatilityStrategySettings(
+        atr_n=_strategy_int(path, "volatility", "atr_n", volatility_data["atr_n"]),
+        lookback_bars=_strategy_int(
+            path, "volatility", "lookback_bars", volatility_data["lookback_bars"]
+        ),
+        low_pct=float(low_pct),
+        high_pct=float(high_pct),
+    )
+    if volatility.low_pct >= volatility.high_pct:
+        raise ConfigError(
+            f"{path}: strategies.volatility.low_pct must be less than high_pct"
+        )
+
+    session_data = _strategy_mapping(path, data, "session", {"allowed"})
+    allowed = session_data["allowed"]
+    if (
+        not isinstance(allowed, list)
+        or any(not isinstance(name, str) or name not in configured_sessions for name in allowed)
+        or len(allowed) != len(set(allowed))
+    ):
+        raise ConfigError(
+            f"{path}: key 'strategies.session.allowed' must be a list of unique configured session names"
+        )
+    return StrategiesSettings(
+        trend=trend,
+        structure=structure,
+        levels=levels,
+        momentum=momentum,
+        volatility=volatility,
+        session=SessionStrategySettings(allowed=tuple(allowed)),
+    )
+
+
 def load_settings(path: str | Path | None = None) -> Settings:
     config_path = Path(path) if path is not None else _project_root() / "config" / "settings.yaml"
     config_path = config_path.resolve()
@@ -102,7 +394,16 @@ def load_settings(path: str | Path | None = None) -> Settings:
     _unknown_keys(
         config_path,
         data,
-        {"symbol", "timeframes", "display_timezone", "mt5", "data", "logging", "sessions"},
+        {
+            "symbol",
+            "timeframes",
+            "display_timezone",
+            "mt5",
+            "data",
+            "logging",
+            "sessions",
+            "strategies",
+        },
     )
 
     symbol = data.get("symbol")
@@ -222,6 +523,8 @@ def load_settings(path: str | Path | None = None) -> Settings:
             end=session["end"],
         )
 
+    strategies = _load_strategies(config_path, data.get("strategies"), sessions)
+
     return Settings(
         symbol=symbol.strip(),
         timeframes=list(timeframes),
@@ -233,6 +536,7 @@ def load_settings(path: str | Path | None = None) -> Settings:
         data=DataSettings(db_path=db_path.strip(), history_years=history_years),
         logging=LoggingSettings(level=log_level),
         sessions=sessions,
+        strategies=strategies,
     )
 
 

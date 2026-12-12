@@ -23,3 +23,44 @@ sessions:
     tz: "America/New_York"
     start: "08:00"
     end: "17:00"
+# Initial strategy thresholds; calibrate these out-of-sample in Phase 7.
+strategies:
+  trend:
+    ema_fast: 20
+    ema_mid: 50
+    ema_slow: 200
+    adx_n: 14
+    adx_lo: 15.0
+    adx_hi: 30.0
+  structure:
+    left: 3
+    right: 3
+    atr_n: 14
+    bos_recent_bars: 5
+    min_swings: 4
+  levels:
+    atr_n: 14
+    proximity_atr: 0.5
+    wick_ratio: 0.5
+    sr_tol_atr: 0.5
+    sr_min_touches: 2
+    swing_lookback_bars: 500
+  momentum:
+    atr_n: 14
+    rsi_n: 14
+    macd_fast: 12
+    macd_slow: 26
+    macd_signal: 9
+    roc_n: 12
+    rsi_scale: 20.0
+    macd_scale: 0.15
+    roc_scale: 1.0
+    overext_hi: 70.0
+    overext_lo: 30.0
+  volatility:
+    atr_n: 14
+    lookback_bars: 500
+    low_pct: 10.0
+    high_pct: 95.0
+  session:
+    allowed: ["london", "new_york"]

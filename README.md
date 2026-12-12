@@ -145,7 +145,7 @@ goldsentinel/
 │   ├── data/          mt5_client, validator, store, timeframes, sync.py
 │   ├── indicators/    ema, atr, rsi, macd, adx ..., snapshot.py
 │   ├── structure/     swings, levels, sessions
-│   ├── strategies/    trend, structure_break, levels, momentum, volatility
+│   ├── strategies/    trend, structure_break, levels, momentum, volatility, report.py
 │   ├── engine/        confluence, decision, signal
 │   ├── risk/          sizing, limits, filters, news
 │   ├── backtest/      engine, metrics, walkforward, montecarlo
