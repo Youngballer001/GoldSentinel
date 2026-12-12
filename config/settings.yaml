@@ -3,5 +3,23 @@ timeframes: ["D1", "H4", "H1", "M15", "M5"]
 display_timezone: "Africa/Nairobi"
 mt5:
   terminal_path: null  # null = use the running terminal
+  server_utc_offset_hours: 0     # MT5 server time minus UTC; Exness servers run on UTC
+data:
+  db_path: "data/goldsentinel.sqlite"   # relative to project root
+  history_years: 5  # null = use the running terminal
 logging:
   level: "INFO"
+# Initial session windows; tune these values in Phase 7.
+sessions:
+  asia:
+    tz: "Asia/Tokyo"
+    start: "09:00"
+    end: "15:00"
+  london:
+    tz: "Europe/London"
+    start: "08:00"
+    end: "16:30"
+  new_york:
+    tz: "America/New_York"
+    start: "08:00"
+    end: "17:00"

@@ -3,9 +3,9 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .env
-data/*
-logs/*
-reports/*
+/data/*
+/logs/*
+/reports/*
 *.egg-info/
 .idea/
 .vscode/

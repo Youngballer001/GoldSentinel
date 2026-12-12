@@ -18,8 +18,14 @@ def valid_settings():
         "symbol": "XAUUSD",
         "timeframes": ["D1", "H4", "H1", "M15", "M5"],
         "display_timezone": "Africa/Nairobi",
-        "mt5": {"terminal_path": None},
+        "mt5": {"terminal_path": None, "server_utc_offset_hours": 0},
+        "data": {"db_path": "data/goldsentinel.sqlite", "history_years": 5},
         "logging": {"level": "INFO"},
+        "sessions": {
+            "asia": {"tz": "Asia/Tokyo", "start": "09:00", "end": "15:00"},
+            "london": {"tz": "Europe/London", "start": "08:00", "end": "16:30"},
+            "new_york": {"tz": "America/New_York", "start": "08:00", "end": "17:00"},
+        },
     }
 
 
@@ -45,6 +51,8 @@ def test_valid_configs_load(tmp_path, valid_settings, valid_risk):
     risk = load_risk(risk_path)
 
     assert settings.symbol == "XAUUSD"
+    assert settings.sessions["london"].tz == "Europe/London"
+    assert settings.sessions["london"].start == "08:00"
     assert risk.total_loss_budget == 1000.0
 
 
@@ -150,3 +158,66 @@ def test_unknown_risk_key_fails(tmp_path, valid_risk):
     write_yaml(path, valid_risk)
     with pytest.raises(ConfigError, match="unexpected"):
         load_risk(path)
+
+
+@pytest.mark.parametrize("offset", [True, "0", -12.1, 14.1, 0.1])
+def test_server_offset_validation(tmp_path, valid_settings, offset):
+    valid_settings["mt5"]["server_utc_offset_hours"] = offset
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="server_utc_offset_hours"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize("db_path", ["", "   ", None, 123])
+def test_db_path_validation(tmp_path, valid_settings, db_path):
+    valid_settings["data"]["db_path"] = db_path
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="data.db_path"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize("years", [True, 0, 16, 1.5])
+def test_history_years_validation(tmp_path, valid_settings, years):
+    valid_settings["data"]["history_years"] = years
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="data.history_years"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize(
+    ("name", "settings"),
+    [
+        ("bad timezone", {"tz": "Mars/Olympus", "start": "08:00", "end": "16:00"}),
+        ("bad start", {"tz": "Europe/London", "start": "8:00", "end": "16:00"}),
+        ("bad end", {"tz": "Europe/London", "start": "08:00", "end": "16:0"}),
+        ("equal hours", {"tz": "Europe/London", "start": "08:00", "end": "08:00"}),
+        ("reverse hours", {"tz": "Europe/London", "start": "16:00", "end": "08:00"}),
+    ],
+)
+def test_session_settings_validation(tmp_path, valid_settings, name, settings):
+    valid_settings["sessions"] = {"london": settings}
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="sessions"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize(
+    "sessions",
+    [
+        {},
+        {"london": {"tz": "Europe/London", "start": "08:00", "end": "16:00", "extra": True}},
+        {"tokyo": {"tz": "Asia/Tokyo", "start": "09:00", "end": "15:00"}},
+    ],
+)
+def test_sessions_require_at_least_one_known_session_and_no_unknown_keys(
+    tmp_path, valid_settings, sessions
+):
+    valid_settings["sessions"] = sessions
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="sessions"):
+        load_settings(path)

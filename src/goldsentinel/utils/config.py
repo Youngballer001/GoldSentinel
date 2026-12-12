@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -15,6 +16,13 @@ class ConfigError(Exception):
 @dataclass(frozen=True)
 class Mt5Settings:
     terminal_path: str | None
+    server_utc_offset_hours: float
+
+
+@dataclass(frozen=True)
+class DataSettings:
+    db_path: str
+    history_years: int
 
 
 @dataclass(frozen=True)
@@ -23,12 +31,21 @@ class LoggingSettings:
 
 
 @dataclass(frozen=True)
+class SessionSettings:
+    tz: str
+    start: str
+    end: str
+
+
+@dataclass(frozen=True)
 class Settings:
     symbol: str
     timeframes: list[str]
     display_timezone: str
     mt5: Mt5Settings
+    data: DataSettings
     logging: LoggingSettings
+    sessions: dict[str, SessionSettings]
 
 
 @dataclass(frozen=True)
@@ -62,7 +79,7 @@ def _read_yaml(path: Path) -> dict[str, Any]:
 
 
 def _unknown_keys(path: Path, data: dict[str, Any], allowed: set[str], context: str = "") -> None:
-    unknown = sorted(set(data) - allowed)
+    unknown = sorted(set(data) - allowed, key=str)
     if unknown:
         prefix = f"{context}." if context else ""
         raise ConfigError(f"{path}: unknown key '{prefix}{unknown[0]}'")
@@ -82,7 +99,11 @@ def load_settings(path: str | Path | None = None) -> Settings:
     config_path = Path(path) if path is not None else _project_root() / "config" / "settings.yaml"
     config_path = config_path.resolve()
     data = _read_yaml(config_path)
-    _unknown_keys(config_path, data, {"symbol", "timeframes", "display_timezone", "mt5", "logging"})
+    _unknown_keys(
+        config_path,
+        data,
+        {"symbol", "timeframes", "display_timezone", "mt5", "data", "logging", "sessions"},
+    )
 
     symbol = data.get("symbol")
     if not isinstance(symbol, str) or not symbol.strip():
@@ -110,10 +131,30 @@ def load_settings(path: str | Path | None = None) -> Settings:
         ) from exc
 
     mt5 = _mapping(config_path, data.get("mt5"), "mt5")
-    _unknown_keys(config_path, mt5, {"terminal_path"}, "mt5")
+    _unknown_keys(config_path, mt5, {"terminal_path", "server_utc_offset_hours"}, "mt5")
     terminal_path = mt5.get("terminal_path")
     if terminal_path is not None and not isinstance(terminal_path, str):
         raise ConfigError(f"{config_path}: key 'mt5.terminal_path' must be null or a string")
+    server_offset = mt5.get("server_utc_offset_hours", 0)
+    if not _is_number(server_offset) or not -12 <= server_offset <= 14:
+        raise ConfigError(
+            f"{config_path}: key 'mt5.server_utc_offset_hours' must be a number between -12 and 14"
+        )
+    if round(float(server_offset) * 4) != float(server_offset) * 4:
+        raise ConfigError(
+            f"{config_path}: key 'mt5.server_utc_offset_hours' must be a multiple of 0.25"
+        )
+
+    data_settings = _mapping(config_path, data.get("data", {}), "data")
+    _unknown_keys(config_path, data_settings, {"db_path", "history_years"}, "data")
+    db_path = data_settings.get("db_path", "data/goldsentinel.sqlite")
+    if not isinstance(db_path, str) or not db_path.strip():
+        raise ConfigError(f"{config_path}: key 'data.db_path' must be a non-empty string")
+    history_years = data_settings.get("history_years", 5)
+    if isinstance(history_years, bool) or not isinstance(history_years, int) or not 1 <= history_years <= 15:
+        raise ConfigError(
+            f"{config_path}: key 'data.history_years' must be an integer between 1 and 15"
+        )
 
     logging = _mapping(config_path, data.get("logging"), "logging")
     _unknown_keys(config_path, logging, {"level"}, "logging")
@@ -123,12 +164,75 @@ def load_settings(path: str | Path | None = None) -> Settings:
             f"{config_path}: key 'logging.level' must be one of DEBUG, INFO, WARNING, ERROR"
         )
 
+    sessions_data = _mapping(config_path, data.get("sessions"), "sessions")
+    if not sessions_data:
+        raise ConfigError(f"{config_path}: key 'sessions' must define at least one session")
+    allowed_sessions = {"asia", "london", "new_york"}
+    unknown_sessions = [
+        key
+        for key in sessions_data
+        if not isinstance(key, str) or key not in allowed_sessions
+    ]
+    if unknown_sessions:
+        raise ConfigError(
+            f"{config_path}: unknown key 'sessions.{unknown_sessions[0]}'"
+        )
+    sessions: dict[str, SessionSettings] = {}
+    for name, value in sessions_data.items():
+        session = _mapping(config_path, value, f"sessions.{name}")
+        _unknown_keys(config_path, session, {"tz", "start", "end"}, f"sessions.{name}")
+        missing_fields = {"tz", "start", "end"} - set(session)
+        if missing_fields:
+            field_name = sorted(missing_fields)[0]
+            raise ConfigError(
+                f"{config_path}: key 'sessions.{name}.{field_name}' is required"
+            )
+
+        session_tz = session["tz"]
+        if not isinstance(session_tz, str) or not session_tz.strip():
+            raise ConfigError(
+                f"{config_path}: key 'sessions.{name}.tz' must be a valid IANA name"
+            )
+        try:
+            ZoneInfo(session_tz)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ConfigError(
+                f"{config_path}: key 'sessions.{name}.tz' must be a valid IANA name"
+            ) from exc
+
+        session_times = {}
+        for field in ("start", "end"):
+            time_value = session[field]
+            if not isinstance(time_value, str) or re.fullmatch(
+                r"(?:[01]\d|2[0-3]):[0-5]\d",
+                time_value,
+            ) is None:
+                raise ConfigError(
+                    f"{config_path}: key 'sessions.{name}.{field}' must be an HH:MM string"
+                )
+            hour, minute = (int(part) for part in time_value.split(":"))
+            session_times[field] = hour * 60 + minute
+        if session_times["start"] >= session_times["end"]:
+            raise ConfigError(
+                f"{config_path}: key 'sessions.{name}.start' must be before end"
+            )
+        sessions[name] = SessionSettings(
+            tz=session_tz,
+            start=session["start"],
+            end=session["end"],
+        )
+
     return Settings(
         symbol=symbol.strip(),
         timeframes=list(timeframes),
         display_timezone=timezone_name,
-        mt5=Mt5Settings(terminal_path=terminal_path),
+        mt5=Mt5Settings(
+            terminal_path=terminal_path,
+            server_utc_offset_hours=float(server_offset),
+        ),
+        data=DataSettings(db_path=db_path.strip(), history_years=history_years),
         logging=LoggingSettings(level=log_level),
+        sessions=sessions,
     )
 
 
