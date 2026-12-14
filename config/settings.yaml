@@ -64,3 +64,39 @@ strategies:
     high_pct: 95.0
   session:
     allowed: ["london", "new_york"]
+# Initial instrument and decision-engine values; calibrate these out-of-sample in Phase 7.
+instrument:
+  point: 0.001
+  contract_size: 100
+engine:
+  tf_weights:
+    D1: 0.15
+    H4: 0.25
+    H1: 0.25
+    M15: 0.20
+    M5: 0.15
+  module_weights:
+    trend: 0.30
+    structure: 0.30
+    levels: 0.20
+    momentum: 0.20
+  bias_weights:
+    D1: 0.4
+    H4: 0.6
+  bias_neutral: 0.10
+  setup_neutral: 0.10
+  min_score: 40.0
+  veto_volatility_timeframes: ["H1", "M15", "M5"]
+  stop:
+    timeframe: "M15"
+    atr_n: 14
+    atr_mult: 1.5
+    min_atr: 0.8
+    max_atr: 3.0
+    buffer_atr: 0.25
+    swing_left: 3
+    swing_right: 3
+  target:
+    r_multiple: null
+    clearance_r: 1.0
+    clearance_min_weight: 0.8

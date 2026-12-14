@@ -138,6 +138,41 @@ def symbol_check(state: dict) -> tuple[str, str]:
     return status, message
 
 
+def instrument_check(state: dict) -> tuple[str, str]:
+    """Compare configured instrument specifications with the MT5 symbol."""
+    mt5 = state.get("mt5")
+    if mt5 is None or not state.get("connected"):
+        return "FAIL", "Instrument unavailable because MT5 is not connected"
+    settings = state["settings"]
+    info = mt5.symbol_info(settings.symbol)
+    if info is None:
+        return "FAIL", f"Instrument unavailable for {settings.symbol}"
+    configured_point = float(settings.instrument.point)
+    actual_point = float(info.point)
+    configured_contract = float(settings.instrument.contract_size)
+    actual_contract = float(info.trade_contract_size)
+    import math
+
+    point_ok = math.isclose(configured_point, actual_point, rel_tol=1e-9, abs_tol=1e-12)
+    contract_ok = math.isclose(
+        configured_contract,
+        actual_contract,
+        rel_tol=1e-9,
+        abs_tol=1e-9,
+    )
+    if point_ok and contract_ok:
+        return (
+            "PASS",
+            f"configured point={configured_point}, contract_size={configured_contract}; "
+            f"MT5 point={actual_point}, contract_size={actual_contract}",
+        )
+    return (
+        "FAIL",
+        f"configured point={configured_point}, contract_size={configured_contract}; "
+        f"MT5 point={actual_point}, contract_size={actual_contract}",
+    )
+
+
 def data_sanity_check(state: dict) -> tuple[str, str]:
     mt5 = state.get("mt5")
     if mt5 is None or not state.get("connected"):
@@ -207,6 +242,10 @@ def main() -> int:
 
         status, message = symbol_check(state)
         print_check(status, "Symbol", message)
+        results.append(status)
+
+        status, message = instrument_check(state)
+        print_check(status, "Instrument", message)
         results.append(status)
 
         status, message = data_sanity_check(state)

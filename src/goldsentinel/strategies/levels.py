@@ -8,6 +8,8 @@
 """
 
 import math
+from dataclasses import dataclass
+from typing import Mapping
 
 import pandas as pd
 
@@ -26,6 +28,105 @@ from goldsentinel.utils.config import StrategiesSettings
 from .base import Strategy, StrategyContext, StrategyResult, invalid_result
 
 _ROUND_WEIGHTS = {10: 0.2, 50: 0.4, 100: 0.6}
+
+
+@dataclass(frozen=True)
+class Level:
+    name: str
+    kind: str
+    low: float
+    high: float
+    weight: float
+
+    def __post_init__(self) -> None:
+        if self.kind not in {"prev_day", "prev_week", "session", "sr_zone", "round"}:
+            raise ValueError(f"unknown level kind: {self.kind}")
+        if not math.isfinite(float(self.low)) or not math.isfinite(float(self.high)):
+            raise ValueError("level low/high must be finite")
+        if self.low > self.high:
+            raise ValueError("level low must not exceed level high")
+        if not math.isfinite(float(self.weight)) or self.weight <= 0:
+            raise ValueError("level weight must be positive and finite")
+
+
+def collect_levels(
+    h1_bars,
+    swings,
+    as_of_utc,
+    price,
+    atr_value,
+    sessions_cfg,
+    levels_cfg,
+) -> list[Level]:
+    """Collect prior-day/week, session, S/R-zone and round-number levels."""
+    if isinstance(sessions_cfg, object) and hasattr(sessions_cfg, "sessions"):
+        sessions_cfg = sessions_cfg.sessions
+    if isinstance(levels_cfg, object) and hasattr(levels_cfg, "levels"):
+        levels_cfg = levels_cfg.levels
+    if not isinstance(sessions_cfg, Mapping):
+        raise ValueError("sessions_cfg must be a session-name mapping")
+    if not hasattr(levels_cfg, "sr_tol_atr") or not hasattr(levels_cfg, "sr_min_touches"):
+        raise ValueError("levels_cfg must contain sr_tol_atr and sr_min_touches")
+
+    levels: list[Level] = []
+    h1_closed = (
+        closed_bars_only(h1_bars, parse("H1"), int(as_of_utc))
+        if h1_bars is not None
+        else None
+    )
+    if h1_closed is not None and not h1_closed.empty:
+        previous_day = previous_day_levels(h1_closed, int(as_of_utc))
+        previous_week = previous_week_levels(h1_closed, int(as_of_utc))
+        if previous_day is not None:
+            levels.extend([
+                Level("previous-day high", "prev_day", float(previous_day["high"]), float(previous_day["high"]), 1.0),
+                Level("previous-day low", "prev_day", float(previous_day["low"]), float(previous_day["low"]), 1.0),
+            ])
+        if previous_week is not None:
+            levels.extend([
+                Level("previous-week high", "prev_week", float(previous_week["high"]), float(previous_week["high"]), 1.0),
+                Level("previous-week low", "prev_week", float(previous_week["low"]), float(previous_week["low"]), 1.0),
+            ])
+        for name in sessions_cfg:
+            if name in sessions_cfg:
+                session = session_levels(h1_closed, int(as_of_utc), name, sessions_cfg)
+                if session is not None:
+                    levels.extend([
+                        Level(f"{name} session high", "session", float(session["high"]), float(session["high"]), 0.6),
+                        Level(f"{name} session low", "session", float(session["low"]), float(session["low"]), 0.6),
+                    ])
+
+    atr_number = float(atr_value)
+    if (
+        isinstance(swings, pd.DataFrame)
+        and math.isfinite(atr_number)
+        and atr_number >= 0
+    ):
+        zones = sr_zones(
+            swings,
+            atr_number,
+            float(levels_cfg.sr_tol_atr),
+            int(levels_cfg.sr_min_touches),
+        )
+        for zone in zones:
+            levels.append(
+                Level(
+                    f"support/resistance zone {float(zone['low']):.2f}-{float(zone['high']):.2f}",
+                    "sr_zone",
+                    float(zone["low"]),
+                    float(zone["high"]),
+                    0.8,
+                )
+            )
+
+    numeric_price = float(price)
+    for round_level in round_levels(numeric_price, (10, 50, 100)):
+        step = int(round_level["step"])
+        below = float(round_level["below"])
+        above = float(round_level["above"])
+        levels.append(Level(f"{step}-unit round level below", "round", below, below, _ROUND_WEIGHTS[step]))
+        levels.append(Level(f"{step}-unit round level above", "round", above, above, _ROUND_WEIGHTS[step]))
+    return levels
 
 
 class LevelsStrategy(Strategy):
@@ -57,78 +158,41 @@ class LevelsStrategy(Strategy):
         close = float(last["close"])
         bar_range = high - low
 
-        levels: list[tuple[str, float, float, float]] = []
         missing_context: list[str] = []
         h1_bars = ctx.h1_bars
-        h1_tf = parse("H1")
         if h1_bars is None:
             missing_context.append("H1 context bars are unavailable")
         else:
-            closed_h1 = self._closed_validated(h1_bars, h1_tf, as_of_utc)
+            closed_h1 = self._closed_validated(h1_bars, parse("H1"), as_of_utc)
             if len(closed_h1) < 2:
                 missing_context.append("H1 context is too short for derived levels")
             else:
-                previous_day = previous_day_levels(closed_h1, as_of_utc)
-                previous_week = previous_week_levels(closed_h1, as_of_utc)
-                if previous_day is None:
+                if previous_day_levels(closed_h1, as_of_utc) is None:
                     missing_context.append("previous-day levels are unavailable")
-                else:
-                    levels.extend(
-                        (
-                            ("previous-day high", float(previous_day["high"]), float(previous_day["high"]), 1.0),
-                            ("previous-day low", float(previous_day["low"]), float(previous_day["low"]), 1.0),
-                        )
-                    )
-                if previous_week is None:
+                if previous_week_levels(closed_h1, as_of_utc) is None:
                     missing_context.append("previous-week levels are unavailable")
-                else:
-                    levels.extend(
-                        (
-                            ("previous-week high", float(previous_week["high"]), float(previous_week["high"]), 1.0),
-                            ("previous-week low", float(previous_week["low"]), float(previous_week["low"]), 1.0),
-                        )
-                    )
                 for name in ctx.sessions:
-                    session = session_levels(closed_h1, as_of_utc, name, ctx.sessions)
-                    if session is None:
+                    if session_levels(closed_h1, as_of_utc, name, ctx.sessions) is None:
                         missing_context.append(f"{name} session levels are unavailable")
-                        continue
-                    levels.extend(
-                        (
-                            (f"{name} session high", float(session["high"]), float(session["high"]), 0.6),
-                            (f"{name} session low", float(session["low"]), float(session["low"]), 0.6),
-                        )
-                    )
 
         swing_history = closed.tail(settings.swing_lookback_bars)
         swings = swings_known_at(
             find_swings(swing_history, tf.seconds),
             as_of_utc,
         )
-        for zone in sr_zones(
+        collected = collect_levels(
+            h1_bars,
             swings,
+            as_of_utc,
+            close,
             atr_value,
-            settings.sr_tol_atr,
-            settings.sr_min_touches,
-        ):
-            levels.append(
-                (
-                    f"support/resistance zone {float(zone['low']):.2f}-{float(zone['high']):.2f}",
-                    float(zone["low"]),
-                    float(zone["high"]),
-                    0.8,
-                )
-            )
-
-        for round_level in round_levels(close, (10, 50, 100)):
-            step = int(round_level["step"])
-            weight = _ROUND_WEIGHTS[step]
-            levels.append(
-                (f"{step}-unit round level below", float(round_level["below"]), float(round_level["below"]), weight)
-            )
-            levels.append(
-                (f"{step}-unit round level above", float(round_level["above"]), float(round_level["above"]), weight)
-            )
+            ctx.sessions,
+            settings,
+        )
+        levels = [
+            (level.name, level.low, level.high, level.weight)
+            for level in collected
+        ]
 
         reasons: list[str] = []
         score = 0.0

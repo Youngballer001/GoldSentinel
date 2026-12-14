@@ -106,6 +106,44 @@ class StrategiesSettings:
 
 
 @dataclass(frozen=True)
+class InstrumentSettings:
+    point: float
+    contract_size: float
+
+
+@dataclass(frozen=True)
+class StopSettings:
+    timeframe: str
+    atr_n: int
+    atr_mult: float
+    min_atr: float
+    max_atr: float
+    buffer_atr: float
+    swing_left: int
+    swing_right: int
+
+
+@dataclass(frozen=True)
+class TargetSettings:
+    r_multiple: float | None
+    clearance_r: float
+    clearance_min_weight: float
+
+
+@dataclass(frozen=True)
+class EngineSettings:
+    tf_weights: dict[str, float]
+    module_weights: dict[str, float]
+    bias_weights: dict[str, float]
+    bias_neutral: float
+    setup_neutral: float
+    min_score: float
+    veto_volatility_timeframes: tuple[str, ...]
+    stop: StopSettings
+    target: TargetSettings
+
+
+@dataclass(frozen=True)
 class Settings:
     symbol: str
     timeframes: list[str]
@@ -115,6 +153,8 @@ class Settings:
     logging: LoggingSettings
     sessions: dict[str, SessionSettings]
     strategies: StrategiesSettings
+    instrument: InstrumentSettings
+    engine: EngineSettings
 
 
 @dataclass(frozen=True)
@@ -387,6 +427,256 @@ def _load_strategies(
     )
 
 
+def _positive_number(path: Path, key: str, value: Any) -> float:
+    if not _is_number(value):
+        raise ConfigError(f"{path}: key '{key}' must be a positive finite number")
+    numeric = float(value)
+    if not math.isfinite(numeric) or numeric <= 0:
+        raise ConfigError(f"{path}: key '{key}' must be a positive finite number")
+    return numeric
+
+
+def _finite_number(path: Path, key: str, value: Any) -> float:
+    if not _is_number(value):
+        raise ConfigError(f"{path}: key '{key}' must be a finite number")
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        raise ConfigError(f"{path}: key '{key}' must be a finite number")
+    return numeric
+
+
+def _load_engine(path: Path, value: Any) -> tuple[InstrumentSettings, EngineSettings]:
+    data = _mapping(path, value, "root")
+    instrument_data = _mapping(path, data.get("instrument"), "instrument")
+    _unknown_keys(path, instrument_data, {"point", "contract_size"}, "instrument")
+    if "point" not in instrument_data or "contract_size" not in instrument_data:
+        raise ConfigError(f"{path}: instrument.point and instrument.contract_size are required")
+    instrument = InstrumentSettings(
+        point=_positive_number(path, "instrument.point", instrument_data["point"]),
+        contract_size=_positive_number(
+            path, "instrument.contract_size", instrument_data["contract_size"]
+        ),
+    )
+
+    engine_data = _mapping(path, data.get("engine"), "engine")
+    _unknown_keys(
+        path,
+        engine_data,
+        {
+            "tf_weights",
+            "module_weights",
+            "bias_weights",
+            "bias_neutral",
+            "setup_neutral",
+            "min_score",
+            "veto_volatility_timeframes",
+            "stop",
+            "target",
+        },
+        "engine",
+    )
+    required = {
+        "tf_weights",
+        "module_weights",
+        "bias_weights",
+        "bias_neutral",
+        "setup_neutral",
+        "min_score",
+        "veto_volatility_timeframes",
+        "stop",
+        "target",
+    }
+    missing = required - set(engine_data)
+    if missing:
+        raise ConfigError(f"{path}: key 'engine.{sorted(missing)[0]}' is required")
+
+    tf_weights = _mapping(path, engine_data["tf_weights"], "engine.tf_weights")
+    tf_names = {"D1", "H4", "H1", "M15", "M5"}
+    if set(tf_weights) != tf_names:
+        raise ConfigError(
+            f"{path}: engine.tf_weights must contain exactly D1, H4, H1, M15, M5"
+        )
+    tf_values = {
+        name: _positive_number(path, f"engine.tf_weights.{name}", tf_weights[name])
+        for name in tf_names
+    }
+    if abs(sum(tf_values.values()) - 1.0) > 1e-9:
+        raise ConfigError(f"{path}: engine.tf_weights must sum to 1")
+
+    module_weights = _mapping(
+        path, engine_data["module_weights"], "engine.module_weights"
+    )
+    module_names = {"trend", "structure", "levels", "momentum"}
+    if set(module_weights) != module_names:
+        raise ConfigError(
+            f"{path}: engine.module_weights must contain exactly trend, structure, levels, momentum"
+        )
+    module_values = {
+        name: _positive_number(
+            path, f"engine.module_weights.{name}", module_weights[name]
+        )
+        for name in module_names
+    }
+    if abs(sum(module_values.values()) - 1.0) > 1e-9:
+        raise ConfigError(f"{path}: engine.module_weights must sum to 1")
+
+    bias_weights = _mapping(
+        path, engine_data["bias_weights"], "engine.bias_weights"
+    )
+    if set(bias_weights) != {"D1", "H4"}:
+        raise ConfigError(
+            f"{path}: engine.bias_weights must contain exactly D1 and H4"
+        )
+    bias_values = {
+        name: _positive_number(path, f"engine.bias_weights.{name}", bias_weights[name])
+        for name in ("D1", "H4")
+    }
+    if abs(sum(bias_values.values()) - 1.0) > 1e-9:
+        raise ConfigError(f"{path}: engine.bias_weights must sum to 1")
+
+    bias_neutral = _finite_number(
+        path, "engine.bias_neutral", engine_data["bias_neutral"]
+    )
+    setup_neutral = _finite_number(
+        path, "engine.setup_neutral", engine_data["setup_neutral"]
+    )
+    if not 0 <= bias_neutral <= 1:
+        raise ConfigError(f"{path}: key 'engine.bias_neutral' must be in [0,1]")
+    if not 0 <= setup_neutral <= 1:
+        raise ConfigError(f"{path}: key 'engine.setup_neutral' must be in [0,1]")
+    min_score = _finite_number(
+        path, "engine.min_score", engine_data["min_score"]
+    )
+    if not 0 <= min_score <= 100:
+        raise ConfigError(
+            f"{path}: key 'engine.min_score' must be in [0,100]"
+        )
+
+    allowed_tf = {"D1", "H4", "H1", "M15", "M5"}
+    veto_tfs = engine_data["veto_volatility_timeframes"]
+    if (
+        not isinstance(veto_tfs, list)
+        or not veto_tfs
+        or any(name not in allowed_tf for name in veto_tfs)
+        or len(veto_tfs) != len(set(veto_tfs))
+    ):
+        raise ConfigError(
+            f"{path}: engine.veto_volatility_timeframes must contain unique valid timeframes"
+        )
+
+    stop_data = _mapping(path, engine_data["stop"], "engine.stop")
+    _unknown_keys(
+        path,
+        stop_data,
+        {
+            "timeframe",
+            "atr_n",
+            "atr_mult",
+            "min_atr",
+            "max_atr",
+            "buffer_atr",
+            "swing_left",
+            "swing_right",
+        },
+        "engine.stop",
+    )
+    stop_required = {
+        "timeframe",
+        "atr_n",
+        "atr_mult",
+        "min_atr",
+        "max_atr",
+        "buffer_atr",
+        "swing_left",
+        "swing_right",
+    }
+    if stop_required - set(stop_data):
+        raise ConfigError(
+            f"{path}: engine.stop.{sorted(stop_required - set(stop_data))[0]} is required"
+        )
+    stop_tf = stop_data["timeframe"]
+    if not isinstance(stop_tf, str) or stop_tf not in allowed_tf:
+        raise ConfigError(f"{path}: engine.stop.timeframe must be a valid timeframe")
+    stop_ints: dict[str, int] = {}
+    for name in ("atr_n", "swing_left", "swing_right"):
+        value = stop_data[name]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ConfigError(
+                f"{path}: engine.stop.{name} must be an integer >= 1"
+            )
+        stop_ints[name] = value
+    stop = StopSettings(
+        timeframe=stop_tf,
+        atr_n=stop_ints["atr_n"],
+        atr_mult=_positive_number(
+            path, "engine.stop.atr_mult", stop_data["atr_mult"]
+        ),
+        min_atr=_positive_number(
+            path, "engine.stop.min_atr", stop_data["min_atr"]
+        ),
+        max_atr=_positive_number(
+            path, "engine.stop.max_atr", stop_data["max_atr"]
+        ),
+        buffer_atr=_positive_number(
+            path, "engine.stop.buffer_atr", stop_data["buffer_atr"]
+        ),
+        swing_left=stop_ints["swing_left"],
+        swing_right=stop_ints["swing_right"],
+    )
+    if stop.min_atr >= stop.max_atr:
+        raise ConfigError(f"{path}: engine.stop.min_atr must be less than max_atr")
+
+    target_data = _mapping(path, engine_data["target"], "engine.target")
+    _unknown_keys(
+        path,
+        target_data,
+        {"r_multiple", "clearance_r", "clearance_min_weight"},
+        "engine.target",
+    )
+    if set(target_data) != {"r_multiple", "clearance_r", "clearance_min_weight"}:
+        raise ConfigError(
+            f"{path}: engine.target requires r_multiple, clearance_r, and clearance_min_weight"
+        )
+    r_multiple = target_data["r_multiple"]
+    if r_multiple is not None:
+        r_multiple = _finite_number(
+            path, "engine.target.r_multiple", r_multiple
+        )
+        if r_multiple < 1:
+            raise ConfigError(
+                f"{path}: engine.target.r_multiple must be null or >= 1"
+            )
+    clearance_min_weight = _finite_number(
+        path,
+        "engine.target.clearance_min_weight",
+        target_data["clearance_min_weight"],
+    )
+    if not 0 < clearance_min_weight <= 1:
+        raise ConfigError(
+            f"{path}: engine.target.clearance_min_weight must be in (0,1]"
+        )
+    target = TargetSettings(
+        r_multiple=r_multiple,
+        clearance_r=_positive_number(
+            path, "engine.target.clearance_r", target_data["clearance_r"]
+        ),
+        clearance_min_weight=clearance_min_weight,
+    )
+
+    engine = EngineSettings(
+        tf_weights=tf_values,
+        module_weights=module_values,
+        bias_weights=bias_values,
+        bias_neutral=bias_neutral,
+        setup_neutral=setup_neutral,
+        min_score=float(min_score),
+        veto_volatility_timeframes=tuple(veto_tfs),
+        stop=stop,
+        target=target,
+    )
+    return instrument, engine
+
+
 def load_settings(path: str | Path | None = None) -> Settings:
     config_path = Path(path) if path is not None else _project_root() / "config" / "settings.yaml"
     config_path = config_path.resolve()
@@ -403,6 +693,8 @@ def load_settings(path: str | Path | None = None) -> Settings:
             "logging",
             "sessions",
             "strategies",
+            "instrument",
+            "engine",
         },
     )
 
@@ -524,6 +816,10 @@ def load_settings(path: str | Path | None = None) -> Settings:
         )
 
     strategies = _load_strategies(config_path, data.get("strategies"), sessions)
+    instrument, engine = _load_engine(
+        config_path,
+        {"instrument": data.get("instrument"), "engine": data.get("engine")},
+    )
 
     return Settings(
         symbol=symbol.strip(),
@@ -537,6 +833,8 @@ def load_settings(path: str | Path | None = None) -> Settings:
         logging=LoggingSettings(level=log_level),
         sessions=sessions,
         strategies=strategies,
+        instrument=instrument,
+        engine=engine,
     )
 
 

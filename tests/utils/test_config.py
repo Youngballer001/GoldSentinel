@@ -72,6 +72,31 @@ def valid_settings():
             },
             "session": {"allowed": ["london", "new_york"]},
         },
+        "instrument": {"point": 0.001, "contract_size": 100},
+        "engine": {
+            "tf_weights": {"D1": 0.15, "H4": 0.25, "H1": 0.25, "M15": 0.20, "M5": 0.15},
+            "module_weights": {"trend": 0.30, "structure": 0.30, "levels": 0.20, "momentum": 0.20},
+            "bias_weights": {"D1": 0.4, "H4": 0.6},
+            "bias_neutral": 0.10,
+            "setup_neutral": 0.10,
+            "min_score": 40.0,
+            "veto_volatility_timeframes": ["H1", "M15", "M5"],
+            "stop": {
+                "timeframe": "M15",
+                "atr_n": 14,
+                "atr_mult": 1.5,
+                "min_atr": 0.8,
+                "max_atr": 3.0,
+                "buffer_atr": 0.25,
+                "swing_left": 3,
+                "swing_right": 3,
+            },
+            "target": {
+                "r_multiple": None,
+                "clearance_r": 1.0,
+                "clearance_min_weight": 0.8,
+            },
+        },
     }
 
 
@@ -393,4 +418,116 @@ def test_strategy_allowed_sessions_must_name_configured_sessions(
     path = tmp_path / "settings.yaml"
     write_yaml(path, valid_settings)
     with pytest.raises(ConfigError, match="strategies.session.allowed"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value"),
+    [
+        ("tf_weights", "D1", 0.0),
+        ("tf_weights", "extra", 0.1),
+        ("module_weights", "trend", 0.0),
+        ("bias_weights", "D1", 0.0),
+    ],
+)
+def test_engine_weight_rules(tmp_path, valid_settings, section, key, value):
+    valid_settings["engine"][section][key] = value
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="engine"):
+        load_settings(path)
+
+
+def test_engine_min_atr_must_be_below_max_atr(tmp_path, valid_settings):
+    valid_settings["engine"]["stop"]["min_atr"] = 3.0
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="min_atr"):
+        load_settings(path)
+
+
+def test_engine_r_multiple_must_be_null_or_at_least_one(tmp_path, valid_settings):
+    valid_settings["engine"]["target"]["r_multiple"] = 0.5
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="r_multiple"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize("bad_point", [0, -0.001, True, float("nan"), float("inf")])
+def test_instrument_point_must_be_positive_finite(tmp_path, valid_settings, bad_point):
+    valid_settings["instrument"]["point"] = bad_point
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="instrument.point"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize("bad_contract", [0, -100, True, float("nan")])
+def test_instrument_contract_must_be_positive_finite(tmp_path, valid_settings, bad_contract):
+    valid_settings["instrument"]["contract_size"] = bad_contract
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="instrument.contract_size"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize("bad_neutral", [-0.1, 1.1, True, float("nan")])
+def test_engine_neutral_thresholds_must_be_in_unit_interval(tmp_path, valid_settings, bad_neutral):
+    valid_settings["engine"]["bias_neutral"] = bad_neutral
+    valid_settings["engine"]["setup_neutral"] = 0.1
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="bias_neutral"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize("bad_score", [-1, 101, True, float("nan")])
+def test_engine_min_score_must_be_in_zero_to_one_hundred(tmp_path, valid_settings, bad_score):
+    valid_settings["engine"]["min_score"] = bad_score
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="min_score"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize(
+    ("path_keys", "bad_value"),
+    [
+        (("stop", "atr_n"), True),
+        (("stop", "swing_left"), 0),
+        (("stop", "swing_right"), 1.5),
+        (("stop", "atr_mult"), 0),
+        (("stop", "buffer_atr"), True),
+        (("target", "clearance_r"), 0),
+        (("target", "clearance_min_weight"), 0),
+        (("target", "clearance_min_weight"), 1.1),
+    ],
+)
+def test_engine_trade_numbers_must_be_valid(tmp_path, valid_settings, path_keys, bad_value):
+    section, key = path_keys
+    valid_settings["engine"][section][key] = bad_value
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError):
+        load_settings(path)
+
+
+@pytest.mark.parametrize(
+    "bad_tfs",
+    [["M6"], ["H1", "H1"], "M15", [True]],
+)
+def test_engine_veto_volatility_timeframes_must_be_valid_unique_list(tmp_path, valid_settings, bad_tfs):
+    valid_settings["engine"]["veto_volatility_timeframes"] = bad_tfs
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="veto_volatility"):
+        load_settings(path)
+
+
+def test_engine_stop_timeframe_must_be_valid(tmp_path, valid_settings):
+    valid_settings["engine"]["stop"]["timeframe"] = "M3"
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="stop.timeframe"):
         load_settings(path)

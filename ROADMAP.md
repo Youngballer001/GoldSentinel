@@ -41,7 +41,7 @@ We build one phase at a time. A phase is finished only when its **exit gate** is
 - Session clock (Asia, London, New York)
 **Exit gate:** each indicator matches a trusted reference (TradingView values on the same candles) within tolerance; swing logic proven non-repainting by test.
 
-## Phase 3 — Strategy modules `[ ]`
+## Phase 3 — Strategy modules `[x]`
 **Goal:** independent voters with explainable output.
 - Common interface: `vote [-1..+1]`, `confidence [0..1]`, `reasons[]`
 - Modules: Trend, Market Structure (BOS/CHoCH), Levels reaction, Momentum, Volatility regime, Session
