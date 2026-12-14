@@ -72,7 +72,15 @@ def valid_settings():
             },
             "session": {"allowed": ["london", "new_york"]},
         },
-        "instrument": {"point": 0.001, "contract_size": 100},
+        "instrument": {
+            "point": 0.001,
+            "contract_size": 100,
+            "tick_size": 0.001,
+            "tick_value": 0.1,
+            "volume_min": 0.01,
+            "volume_step": 0.01,
+            "volume_max": 200.0,
+        },
         "engine": {
             "tf_weights": {"D1": 0.15, "H4": 0.25, "H1": 0.25, "M15": 0.20, "M5": 0.15},
             "module_weights": {"trend": 0.30, "structure": 0.30, "levels": 0.20, "momentum": 0.20},
@@ -109,6 +117,24 @@ def valid_risk():
         "max_consecutive_losses": 2,
         "daily_loss_limit_pct": 2.0,
         "total_loss_budget": 1000.0,
+        "allow_real_account": False,
+        "max_open_positions": 1,
+        "stop_slippage_allowance": 0.30,
+        "margin_use_max_pct": 30.0,
+        "max_spread": 0.60,
+        "max_spread_stop_fraction": 0.10,
+        "max_entry_drift": 1.00,
+        "max_tick_age_s": 30,
+        "max_bar_staleness_s": 360,
+        "calendar": {
+            "tz": "America/New_York",
+            "daily_break": {"start": "17:00", "end": "18:00"},
+            "rollover_blackout": {"before_min": 30, "after_min": 30},
+            "weekly_close": {"day": "Friday", "time": "17:00"},
+            "weekly_open": {"day": "Sunday", "time": "18:00"},
+            "friday_cutoff": "15:00",
+            "sunday_open_blackout_min": 60,
+        },
     }
 
 
@@ -470,6 +496,86 @@ def test_instrument_contract_must_be_positive_finite(tmp_path, valid_settings, b
     write_yaml(path, valid_settings)
     with pytest.raises(ConfigError, match="instrument.contract_size"):
         load_settings(path)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("tick_size", 0),
+        ("tick_value", float("inf")),
+        ("volume_min", 0),
+        ("volume_step", False),
+        ("volume_max", -1),
+    ],
+)
+def test_instrument_execution_specs_must_be_positive_finite(
+    tmp_path, valid_settings, key, value
+):
+    valid_settings["instrument"][key] = value
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match=f"instrument\\.{key}"):
+        load_settings(path)
+
+
+def test_instrument_volume_minimum_must_align_with_step(tmp_path, valid_settings):
+    valid_settings["instrument"]["volume_min"] = 0.015
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="volume_min.*multiple"):
+        load_settings(path)
+
+
+def test_instrument_volume_maximum_must_not_be_below_minimum(tmp_path, valid_settings):
+    valid_settings["instrument"]["volume_max"] = 0.005
+    path = tmp_path / "settings.yaml"
+    write_yaml(path, valid_settings)
+    with pytest.raises(ConfigError, match="volume_max"):
+        load_settings(path)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("allow_real_account", 0),
+        ("max_open_positions", 0),
+        ("stop_slippage_allowance", 0),
+        ("margin_use_max_pct", 101),
+        ("max_spread", -1),
+        ("max_spread_stop_fraction", 1.1),
+        ("max_entry_drift", float("nan")),
+        ("max_tick_age_s", True),
+        ("max_bar_staleness_s", 0),
+    ],
+)
+def test_new_risk_fields_are_validated(tmp_path, valid_risk, key, value):
+    valid_risk[key] = value
+    path = tmp_path / "risk.yaml"
+    write_yaml(path, valid_risk)
+    with pytest.raises(ConfigError, match=key):
+        load_risk(path)
+
+
+@pytest.mark.parametrize(
+    "calendar",
+    [
+        {"tz": "Mars/Olympus"},
+        {"daily_break": {"start": "5:00", "end": "18:00"}},
+        {"weekly_close": {"day": "Funday", "time": "17:00"}},
+        {"rollover_blackout": {"before_min": 0, "after_min": 30}},
+        {"unexpected": True},
+    ],
+)
+def test_calendar_rules_are_validated(tmp_path, valid_risk, calendar):
+    for key, value in calendar.items():
+        if isinstance(value, dict) and key in valid_risk["calendar"]:
+            valid_risk["calendar"][key].update(value)
+        else:
+            valid_risk["calendar"][key] = value
+    path = tmp_path / "risk.yaml"
+    write_yaml(path, valid_risk)
+    with pytest.raises(ConfigError, match="calendar"):
+        load_risk(path)
 
 
 @pytest.mark.parametrize("bad_neutral", [-0.1, 1.1, True, float("nan")])

@@ -4,3 +4,28 @@ max_trades_per_day: 3  # Maximum trades allowed per day
 max_consecutive_losses: 2  # Loss streak lockout threshold
 daily_loss_limit_pct: 2.0  # Maximum account percentage lost per day
 total_loss_budget: 100  # REQUIRED: set by the user, in account currency
+allow_real_account: false  # Explicit opt-in before real-account analysis
+max_open_positions: 1  # Initial value; calibrate in Phase 7
+stop_slippage_allowance: 0.30  # Initial value; calibrate in Phase 7
+margin_use_max_pct: 30.0  # Initial value; calibrate in Phase 7
+max_spread: 0.60  # Initial value; calibrate in Phase 7
+max_spread_stop_fraction: 0.10  # Initial value; calibrate in Phase 7
+max_entry_drift: 1.00  # Initial value; calibrate in Phase 7
+max_tick_age_s: 30  # Initial value; calibrate in Phase 7
+max_bar_staleness_s: 360  # Initial value; calibrate in Phase 7
+calendar:
+  tz: "America/New_York"
+  daily_break:
+    start: "17:00"
+    end: "18:00"
+  rollover_blackout:
+    before_min: 30
+    after_min: 30
+  weekly_close:
+    day: "Friday"
+    time: "17:00"
+  weekly_open:
+    day: "Sunday"
+    time: "18:00"
+  friday_cutoff: "15:00"
+  sunday_open_blackout_min: 60

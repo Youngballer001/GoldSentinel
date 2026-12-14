@@ -884,6 +884,49 @@ def _main_quote(
     return float(bid_decimal), float(ask_decimal)
 
 
+def load_offline_signal(
+    as_of_utc: int,
+    symbol: str | None = None,
+    settings: Settings | None = None,
+    risk: RiskConfig | None = None,
+) -> Signal:
+    """Load stored closed bars and produce the ordinary offline candidate signal."""
+    settings = settings or load_settings()
+    risk = risk or load_risk()
+    symbol = symbol or settings.symbol
+    db_path = _database_path(settings.data.db_path)
+    if not db_path.is_file():
+        raise FileNotFoundError(f"bar store does not exist: {db_path}")
+    with BarStore(db_path) as store:
+        stored = {
+            tf_name: store.load_bars(
+                symbol,
+                parse(tf_name),
+                end_utc=as_of_utc,
+                newest=False,
+            )
+            for tf_name in _TIMEFRAMES
+        }
+        h1_context = store.load_bars(
+            symbol,
+            parse("H1"),
+            end_utc=as_of_utc,
+            newest=False,
+        )
+    bars_by_tf = {
+        tf_name: _slice_closed(
+            stored[tf_name],
+            tf_name,
+            as_of_utc,
+            2500 if tf_name == "H1" else 1500,
+        )
+        for tf_name in _TIMEFRAMES
+    }
+    h1_bars = _slice_closed(h1_context, "H1", as_of_utc, 2500)
+    quote = _main_quote(bars_by_tf["M5"], settings.instrument.point)
+    return decide(bars_by_tf, h1_bars, quote, as_of_utc, settings, risk)
+
+
 def main(argv: list[str] | None = None) -> int:
     settings = load_settings()
     risk = load_risk()
@@ -913,46 +956,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: bar store does not exist: {db_path}")
         return 1
 
+    if not args.scan:
+        signal = load_offline_signal(as_of, args.symbol, settings, risk)
+        print(render(signal, settings.display_timezone))
+        return 0
+
     with BarStore(db_path) as store:
-        end = args.scan_to if args.scan and args.scan_to is not None else as_of
         stored = {}
         for tf_name in _TIMEFRAMES:
             stored[tf_name] = store.load_bars(
                 args.symbol,
                 parse(tf_name),
-                end_utc=end,
+                end_utc=args.scan_to,
                 newest=False,
             )
         h1_context = store.load_bars(
             args.symbol,
             parse("H1"),
-            end_utc=end,
+            end_utc=args.scan_to,
             newest=False,
         )
-
-    if not args.scan:
-        bars_by_tf = {
-            tf_name: _slice_closed(
-                stored[tf_name],
-                tf_name,
-                as_of,
-                2500 if tf_name == "H1" else 1500,
-            )
-            for tf_name in _TIMEFRAMES
-        }
-        h1_bars = _slice_closed(h1_context, "H1", as_of, 2500)
-        m5_closed = bars_by_tf["M5"]
-        quote = _main_quote(m5_closed, settings.instrument.point)
-        signal = decide(
-            bars_by_tf,
-            h1_bars,
-            quote,
-            as_of,
-            settings,
-            risk,
-        )
-        print(render(signal, settings.display_timezone))
-        return 0
 
     step_seconds = args.step_minutes * 60
     counts = {"BUY": 0, "SELL": 0, "NO_TRADE": 0}

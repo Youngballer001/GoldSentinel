@@ -147,7 +147,7 @@ goldsentinel/
 │   ├── structure/     swings, levels, sessions
 │   ├── strategies/    trend, structure_break, levels, momentum, volatility, report.py
 │   ├── engine/        confluence, decision, signal
-│   ├── risk/          sizing, limits, filters, news
+│   ├── risk/          sizing, limits, filters, gate.py, news
 │   ├── backtest/      engine, metrics, walkforward, montecarlo
 │   ├── live/          realtime loop, health checks
 │   ├── ui/            api + dashboard

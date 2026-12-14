@@ -1,6 +1,7 @@
 """YAML config loader. Implemented in Phase 0."""
 
 from dataclasses import dataclass
+from decimal import Decimal
 import math
 from pathlib import Path
 import re
@@ -109,6 +110,11 @@ class StrategiesSettings:
 class InstrumentSettings:
     point: float
     contract_size: float
+    tick_size: float
+    tick_value: float
+    volume_min: float
+    volume_step: float
+    volume_max: float
 
 
 @dataclass(frozen=True)
@@ -165,6 +171,45 @@ class RiskConfig:
     max_consecutive_losses: int
     daily_loss_limit_pct: float
     total_loss_budget: float
+    allow_real_account: bool
+    max_open_positions: int
+    stop_slippage_allowance: float
+    margin_use_max_pct: float
+    max_spread: float
+    max_spread_stop_fraction: float
+    max_entry_drift: float
+    max_tick_age_s: int
+    max_bar_staleness_s: int
+    calendar: "RiskCalendarSettings"
+
+
+@dataclass(frozen=True)
+class DailyBreakSettings:
+    start: str
+    end: str
+
+
+@dataclass(frozen=True)
+class RolloverBlackoutSettings:
+    before_min: int
+    after_min: int
+
+
+@dataclass(frozen=True)
+class WeeklyTimeSettings:
+    day: str
+    time: str
+
+
+@dataclass(frozen=True)
+class RiskCalendarSettings:
+    tz: str
+    daily_break: DailyBreakSettings
+    rollover_blackout: RolloverBlackoutSettings
+    weekly_close: WeeklyTimeSettings
+    weekly_open: WeeklyTimeSettings
+    friday_cutoff: str
+    sunday_open_blackout_min: int
 
 
 def _project_root() -> Path:
@@ -430,7 +475,10 @@ def _load_strategies(
 def _positive_number(path: Path, key: str, value: Any) -> float:
     if not _is_number(value):
         raise ConfigError(f"{path}: key '{key}' must be a positive finite number")
-    numeric = float(value)
+    try:
+        numeric = float(value)
+    except OverflowError as exc:
+        raise ConfigError(f"{path}: key '{key}' must be a positive finite number") from exc
     if not math.isfinite(numeric) or numeric <= 0:
         raise ConfigError(f"{path}: key '{key}' must be a positive finite number")
     return numeric
@@ -448,15 +496,34 @@ def _finite_number(path: Path, key: str, value: Any) -> float:
 def _load_engine(path: Path, value: Any) -> tuple[InstrumentSettings, EngineSettings]:
     data = _mapping(path, value, "root")
     instrument_data = _mapping(path, data.get("instrument"), "instrument")
-    _unknown_keys(path, instrument_data, {"point", "contract_size"}, "instrument")
-    if "point" not in instrument_data or "contract_size" not in instrument_data:
-        raise ConfigError(f"{path}: instrument.point and instrument.contract_size are required")
+    instrument_keys = {
+        "point",
+        "contract_size",
+        "tick_size",
+        "tick_value",
+        "volume_min",
+        "volume_step",
+        "volume_max",
+    }
+    _unknown_keys(path, instrument_data, instrument_keys, "instrument")
+    if instrument_keys - set(instrument_data):
+        missing = sorted(instrument_keys - set(instrument_data))[0]
+        raise ConfigError(f"{path}: key 'instrument.{missing}' is required")
     instrument = InstrumentSettings(
         point=_positive_number(path, "instrument.point", instrument_data["point"]),
         contract_size=_positive_number(
             path, "instrument.contract_size", instrument_data["contract_size"]
         ),
+        tick_size=_positive_number(path, "instrument.tick_size", instrument_data["tick_size"]),
+        tick_value=_positive_number(path, "instrument.tick_value", instrument_data["tick_value"]),
+        volume_min=_positive_number(path, "instrument.volume_min", instrument_data["volume_min"]),
+        volume_step=_positive_number(path, "instrument.volume_step", instrument_data["volume_step"]),
+        volume_max=_positive_number(path, "instrument.volume_max", instrument_data["volume_max"]),
     )
+    if Decimal(str(instrument.volume_min)) % Decimal(str(instrument.volume_step)) != 0:
+        raise ConfigError(f"{path}: instrument.volume_min must be a multiple of instrument.volume_step")
+    if instrument.volume_max < instrument.volume_min:
+        raise ConfigError(f"{path}: instrument.volume_max must be >= instrument.volume_min")
 
     engine_data = _mapping(path, data.get("engine"), "engine")
     _unknown_keys(
@@ -849,6 +916,16 @@ def load_risk(path: str | Path | None = None) -> RiskConfig:
         "max_consecutive_losses",
         "daily_loss_limit_pct",
         "total_loss_budget",
+        "allow_real_account",
+        "max_open_positions",
+        "stop_slippage_allowance",
+        "margin_use_max_pct",
+        "max_spread",
+        "max_spread_stop_fraction",
+        "max_entry_drift",
+        "max_tick_age_s",
+        "max_bar_staleness_s",
+        "calendar",
     }
     _unknown_keys(config_path, data, allowed)
 
@@ -888,6 +965,140 @@ def load_risk(path: str | Path | None = None) -> RiskConfig:
             f"{config_path}: key 'total_loss_budget' must be a number greater than 0; the user must set it"
         )
 
+    missing = allowed - set(data)
+    if missing:
+        key = sorted(missing)[0]
+        raise ConfigError(f"{config_path}: key '{key}' is required")
+
+    allow_real_account = data["allow_real_account"]
+    if type(allow_real_account) is not bool:
+        raise ConfigError(f"{config_path}: key 'allow_real_account' must be a boolean")
+
+    def positive_int(key: str) -> int:
+        value = data[key]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ConfigError(f"{config_path}: key '{key}' must be an integer >= 1")
+        return value
+
+    max_open_positions = positive_int("max_open_positions")
+    max_tick_age_s = positive_int("max_tick_age_s")
+    max_bar_staleness_s = positive_int("max_bar_staleness_s")
+
+    stop_slippage_allowance = _positive_number(
+        config_path, "stop_slippage_allowance", data["stop_slippage_allowance"]
+    )
+    max_spread = _positive_number(config_path, "max_spread", data["max_spread"])
+    max_entry_drift = _positive_number(
+        config_path, "max_entry_drift", data["max_entry_drift"]
+    )
+    margin_use_max_pct = _positive_number(
+        config_path, "margin_use_max_pct", data["margin_use_max_pct"]
+    )
+    if margin_use_max_pct > 100:
+        raise ConfigError(f"{config_path}: key 'margin_use_max_pct' must be in (0,100]")
+    max_spread_stop_fraction = _positive_number(
+        config_path, "max_spread_stop_fraction", data["max_spread_stop_fraction"]
+    )
+    if max_spread_stop_fraction > 1:
+        raise ConfigError(
+            f"{config_path}: key 'max_spread_stop_fraction' must be in (0,1]"
+        )
+
+    calendar_data = _mapping(config_path, data["calendar"], "calendar")
+    calendar_keys = {
+        "tz",
+        "daily_break",
+        "rollover_blackout",
+        "weekly_close",
+        "weekly_open",
+        "friday_cutoff",
+        "sunday_open_blackout_min",
+    }
+    _unknown_keys(config_path, calendar_data, calendar_keys, "calendar")
+    missing_calendar = calendar_keys - set(calendar_data)
+    if missing_calendar:
+        key = sorted(missing_calendar)[0]
+        raise ConfigError(f"{config_path}: key 'calendar.{key}' is required")
+    calendar_tz = calendar_data["tz"]
+    if not isinstance(calendar_tz, str) or not calendar_tz.strip():
+        raise ConfigError(f"{config_path}: key 'calendar.tz' must be a valid IANA name")
+    try:
+        ZoneInfo(calendar_tz)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ConfigError(
+            f"{config_path}: key 'calendar.tz' must be a valid IANA name"
+        ) from exc
+
+    def calendar_time(value: Any, key: str) -> str:
+        if not isinstance(value, str) or re.fullmatch(
+            r"(?:[01]\d|2[0-3]):[0-5]\d", value
+        ) is None:
+            raise ConfigError(f"{config_path}: key 'calendar.{key}' must be an HH:MM string")
+        return value
+
+    def calendar_int(value: Any, key: str) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ConfigError(f"{config_path}: key 'calendar.{key}' must be an integer >= 1")
+        return value
+
+    daily_data = _mapping(config_path, calendar_data["daily_break"], "calendar.daily_break")
+    _unknown_keys(config_path, daily_data, {"start", "end"}, "calendar.daily_break")
+    if set(daily_data) != {"start", "end"}:
+        raise ConfigError(f"{config_path}: calendar.daily_break requires start and end")
+    daily_start = calendar_time(daily_data["start"], "daily_break.start")
+    daily_end = calendar_time(daily_data["end"], "daily_break.end")
+    if daily_start >= daily_end:
+        raise ConfigError(f"{config_path}: calendar.daily_break.start must be before end")
+
+    rollover_data = _mapping(
+        config_path, calendar_data["rollover_blackout"], "calendar.rollover_blackout"
+    )
+    _unknown_keys(
+        config_path,
+        rollover_data,
+        {"before_min", "after_min"},
+        "calendar.rollover_blackout",
+    )
+    if set(rollover_data) != {"before_min", "after_min"}:
+        raise ConfigError(
+            f"{config_path}: calendar.rollover_blackout requires before_min and after_min"
+        )
+    rollover = RolloverBlackoutSettings(
+        before_min=calendar_int(
+            rollover_data["before_min"], "rollover_blackout.before_min"
+        ),
+        after_min=calendar_int(
+            rollover_data["after_min"], "rollover_blackout.after_min"
+        ),
+    )
+
+    weekdays = {"Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"}
+
+    def weekly_setting(key: str) -> WeeklyTimeSettings:
+        value = _mapping(config_path, calendar_data[key], f"calendar.{key}")
+        _unknown_keys(config_path, value, {"day", "time"}, f"calendar.{key}")
+        if set(value) != {"day", "time"}:
+            raise ConfigError(f"{config_path}: calendar.{key} requires day and time")
+        day = value["day"]
+        if not isinstance(day, str) or day not in weekdays:
+            raise ConfigError(f"{config_path}: key 'calendar.{key}.day' must be a weekday name")
+        return WeeklyTimeSettings(
+            day=day,
+            time=calendar_time(value["time"], f"{key}.time"),
+        )
+
+    calendar = RiskCalendarSettings(
+        tz=calendar_tz,
+        daily_break=DailyBreakSettings(start=daily_start, end=daily_end),
+        rollover_blackout=rollover,
+        weekly_close=weekly_setting("weekly_close"),
+        weekly_open=weekly_setting("weekly_open"),
+        friday_cutoff=calendar_time(calendar_data["friday_cutoff"], "friday_cutoff"),
+        sunday_open_blackout_min=calendar_int(
+            calendar_data["sunday_open_blackout_min"], "sunday_open_blackout_min"
+        ),
+    )
+
     return RiskConfig(
         risk_per_trade_pct=float(risk_per_trade_pct),
         min_reward_risk=float(min_reward_risk),
@@ -895,4 +1106,14 @@ def load_risk(path: str | Path | None = None) -> RiskConfig:
         max_consecutive_losses=max_losses,
         daily_loss_limit_pct=float(daily_loss),
         total_loss_budget=float(total_loss_budget),
+        allow_real_account=allow_real_account,
+        max_open_positions=max_open_positions,
+        stop_slippage_allowance=stop_slippage_allowance,
+        margin_use_max_pct=margin_use_max_pct,
+        max_spread=max_spread,
+        max_spread_stop_fraction=max_spread_stop_fraction,
+        max_entry_drift=max_entry_drift,
+        max_tick_age_s=max_tick_age_s,
+        max_bar_staleness_s=max_bar_staleness_s,
+        calendar=calendar,
     )

@@ -147,30 +147,34 @@ def instrument_check(state: dict) -> tuple[str, str]:
     info = mt5.symbol_info(settings.symbol)
     if info is None:
         return "FAIL", f"Instrument unavailable for {settings.symbol}"
-    configured_point = float(settings.instrument.point)
-    actual_point = float(info.point)
-    configured_contract = float(settings.instrument.contract_size)
-    actual_contract = float(info.trade_contract_size)
     import math
 
-    point_ok = math.isclose(configured_point, actual_point, rel_tol=1e-9, abs_tol=1e-12)
-    contract_ok = math.isclose(
-        configured_contract,
-        actual_contract,
-        rel_tol=1e-9,
-        abs_tol=1e-9,
+    fields = (
+        ("point", settings.instrument.point, info.point),
+        ("contract_size", settings.instrument.contract_size, info.trade_contract_size),
+        ("tick_size", settings.instrument.tick_size, info.trade_tick_size),
+        ("tick_value", settings.instrument.tick_value, info.trade_tick_value),
+        ("volume_min", settings.instrument.volume_min, info.volume_min),
+        ("volume_step", settings.instrument.volume_step, info.volume_step),
+        ("volume_max", settings.instrument.volume_max, info.volume_max),
     )
-    if point_ok and contract_ok:
-        return (
-            "PASS",
-            f"configured point={configured_point}, contract_size={configured_contract}; "
-            f"MT5 point={actual_point}, contract_size={actual_contract}",
-        )
-    return (
-        "FAIL",
-        f"configured point={configured_point}, contract_size={configured_contract}; "
-        f"MT5 point={actual_point}, contract_size={actual_contract}",
-    )
+    mismatches = []
+    details = []
+    for name, configured, actual in fields:
+        configured_value = float(configured)
+        actual_value = float(actual)
+        details.append(f"{name}={configured_value}/{actual_value}")
+        if not math.isclose(
+            configured_value,
+            actual_value,
+            rel_tol=1e-9,
+            abs_tol=1e-12,
+        ):
+            mismatches.append(name)
+    message = "configured/MT5 " + ", ".join(details)
+    if mismatches:
+        return "FAIL", f"{message}; mismatches: {', '.join(mismatches)}"
+    return "PASS", message
 
 
 def data_sanity_check(state: dict) -> tuple[str, str]:

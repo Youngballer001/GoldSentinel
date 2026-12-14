@@ -48,7 +48,7 @@ We build one phase at a time. A phase is finished only when its **exit gate** is
 - Each module testable alone on historical slices
 **Exit gate:** every module produces deterministic output on fixed test data; each module's standalone behaviour is documented.
 
-## Phase 4 — Multi-timeframe confluence & decision engine `[ ]`
+## Phase 4 — Multi-timeframe confluence & decision engine `[x]`
 **Goal:** combine votes into BUY / SELL / NO TRADE.
 - Top-down logic: D1/H4 bias → H1 structure → M15 setup → M5 trigger
 - Weighted confluence score (initial weights are placeholders, calibrated in Phase 7)
